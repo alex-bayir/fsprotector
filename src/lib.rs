@@ -8,7 +8,7 @@ mod security;
 mod state;
 
 use alloc::vec::Vec;
-use callbacks::{pre_create_callback, pre_set_info_callback};
+use callbacks::{post_dir_control_callback, pre_create_callback, pre_dir_control_callback, pre_set_info_callback};
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::zeroed;
 use core::ptr::{addr_of_mut, null_mut};
@@ -61,7 +61,7 @@ unsafe fn initialize_object_attributes(
     (*p).SecurityQualityOfService = null_mut();
 }
 
-const OPERATION_REGISTRATION: [FLT_OPERATION_REGISTRATION; 3] = [
+const OPERATION_REGISTRATION: [FLT_OPERATION_REGISTRATION; 4] = [
     FLT_OPERATION_REGISTRATION {
         MajorFunction: IRP_MJ_CREATE as u8,
         Flags: 0,
@@ -74,6 +74,13 @@ const OPERATION_REGISTRATION: [FLT_OPERATION_REGISTRATION; 3] = [
         Flags: 0,
         PreOperation: Some(pre_set_info_callback),
         PostOperation: None,
+        Reserved1: null_mut(),
+    },
+    FLT_OPERATION_REGISTRATION {
+        MajorFunction: IRP_MJ_DIRECTORY_CONTROL as u8,
+        Flags: 0,
+        PreOperation: Some(pre_dir_control_callback),
+        PostOperation: Some(post_dir_control_callback),
         Reserved1: null_mut(),
     },
     FLT_OPERATION_REGISTRATION {
@@ -166,83 +173,8 @@ unsafe extern "C" fn filter_unload(_flags: FLT_FILTER_UNLOAD_FLAGS) -> NTSTATUS 
     STATUS_SUCCESS
 }
 
-/// Вычисляет длину UTF-16 представления строки на этапе компиляции
-const fn utf16_len(s: &str) -> usize {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut len = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b < 0x80 {
-            i += 1;
-            len += 1;
-        } else if b < 0xE0 {
-            i += 2;
-            len += 1;
-        } else if b < 0xF0 {
-            i += 3;
-            len += 1;
-        } else {
-            i += 4;
-            len += 2; // суррогатная пара UTF-16
-        }
-    }
-    len
-}
-
-/// Кодирует UTF-8 строку в массив `[u16; N]` на этапе компиляции
-const fn encode_utf16_const<const N: usize>(s: &str) -> [u16; N] {
-    let mut out = [0u16; N];
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut j = 0;
-    while i < bytes.len() {
-        let b0 = bytes[i] as u32;
-        let (cp, step) = if b0 < 0x80 {
-            (b0, 1)
-        } else if b0 < 0xE0 {
-            let b1 = bytes[i + 1] as u32;
-            (((b0 & 0x1F) << 6) | (b1 & 0x3F), 2)
-        } else if b0 < 0xF0 {
-            let b1 = bytes[i + 1] as u32;
-            let b2 = bytes[i + 2] as u32;
-            (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), 3)
-        } else {
-            let b1 = bytes[i + 1] as u32;
-            let b2 = bytes[i + 2] as u32;
-            let b3 = bytes[i + 3] as u32;
-            (
-                ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F),
-                4,
-            )
-        };
-
-        if cp <= 0xFFFF {
-            out[j] = cp as u16;
-            j += 1;
-        } else {
-            let v = cp - 0x10000;
-            out[j] = (0xD800 + (v >> 10)) as u16;
-            out[j + 1] = (0xDC00 + (v & 0x3FF)) as u16;
-            j += 2;
-        }
-        i += step;
-    }
-    out
-}
-
-
-/// Удобный макрос для создания UTF-16 массива и UNICODE_STRING в compile-time
-macro_rules! utf16 {
-    ($s:expr) => {{
-        const LEN: usize = utf16_len($s);
-        const ARR: [u16; LEN] = encode_utf16_const::<LEN>($s);
-        ARR
-    }};
-}
-
 unsafe fn load_config_from_file() {
-    let path_utf16 = utf16!(r"\SystemRoot\System32\drivers\fsprotector.cfg");
+    let path_utf16: Vec<u16> = r"\SystemRoot\System32\drivers\fsprotector.cfg".encode_utf16().collect();
 
     let mut uni_path = UNICODE_STRING {
         Length: (path_utf16.len() * 2) as u16,
@@ -269,7 +201,7 @@ unsafe fn load_config_from_file() {
         &mut io_status,
         null_mut(),
         FILE_ATTRIBUTE_NORMAL,
-        FILE_SHARE_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         FILE_OPEN,
         FILE_SYNCHRONOUS_IO_NONALERT,
         null_mut(),
@@ -277,6 +209,7 @@ unsafe fn load_config_from_file() {
     );
 
     if !NT_SUCCESS(status) {
+        update_protected_paths(Vec::new());
         return;
     }
 
@@ -299,8 +232,57 @@ unsafe fn load_config_from_file() {
 
     if NT_SUCCESS(read_status) && io_status.Information >= 2 {
         let byte_len = io_status.Information as usize;
-        parse_and_apply_utf16_config(&raw_buf[..byte_len]);
+        parse_and_apply_config(&raw_buf[..byte_len]);
+    } else {
+        update_protected_paths(Vec::new());
     }
+}
+
+unsafe fn parse_and_apply_config(bytes: &[u8]) {
+    let mut u16_words: Vec<u16> = Vec::new();
+
+    // Определяем кодировку: если начинается с BOM 0xFF 0xFE или второй байт равен 0 (ASCII в UTF-16LE)
+    let is_utf16le = (bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        || (bytes.len() >= 4 && bytes[1] == 0x00 && bytes[3] == 0x00);
+
+    if is_utf16le {
+        let mut chunks = bytes.chunks_exact(2);
+        if let Some(first) = chunks.next() {
+            let val = u16::from_le_bytes([first[0], first[1]]);
+            if val != 0xFEFF {
+                u16_words.push(val);
+            }
+        }
+        for chunk in chunks {
+            u16_words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+    } else {
+        // Считаем, что файл в UTF-8 (с опциональным BOM EF BB BF)
+        let utf8_bytes = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            &bytes[3..]
+        } else {
+            bytes
+        };
+        if let Ok(text) = core::str::from_utf8(utf8_bytes) {
+            u16_words.extend(text.encode_utf16());
+        }
+    }
+
+    let mut paths = Vec::new();
+    for line in u16_words.split(|&c| c == 0x000A || c == 0x000D) {
+        // Убираем пробелы и табуляции в начале и конце строки
+        let start = line.iter().position(|&c| c != b' ' as u16 && c != b'\t' as u16);
+        let end = line.iter().rposition(|&c| c != b' ' as u16 && c != b'\t' as u16);
+
+        if let (Some(s), Some(e)) = (start, end) {
+            let trimmed = &line[s..=e];
+            if !trimmed.is_empty() && trimmed[0] == b'\\' as u16 {
+                paths.push(ProtectedPath::from_utf16_slice(trimmed));
+            }
+        }
+    }
+
+    update_protected_paths(paths);
 }
 
 unsafe fn parse_and_apply_utf16_config(bytes: &[u8]) {

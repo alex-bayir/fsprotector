@@ -8,15 +8,33 @@ use wdk_sys::*;
 
 pub struct ProtectedPath {
     pub buffer: Vec<u16>,
+    pub is_device_specific: bool,
 }
 
 impl ProtectedPath {
     pub fn from_utf16_slice(slice: &[u16]) -> Self {
         let mut buffer = Vec::from(slice);
-        if buffer.last() == Some(&(b'\\' as u16)) && buffer.len() > 1 {
+        // Убираем завершающий слеш, если это не корень "\"
+        while buffer.last() == Some(&(b'\\' as u16)) && buffer.len() > 1 {
             buffer.pop();
         }
-        Self { buffer }
+
+        // Проверяем, начинается ли путь с "\Device\" (в нижнем/верхнем регистре)
+        let device_prefix: [u16; 8] = [
+            b'\\' as u16, b'd' as u16, b'e' as u16, b'v' as u16,
+            b'i' as u16, b'c' as u16, b'e' as u16, b'\\' as u16,
+        ];
+
+        let is_device_specific = if buffer.len() >= device_prefix.len() {
+            buffer[..device_prefix.len()].iter().zip(device_prefix.iter()).all(|(&a, &b)| (a as u8).to_ascii_lowercase() == (b as u8))
+        } else {
+            false
+        };
+
+        Self {
+            buffer,
+            is_device_specific,
+        }
     }
 
     pub fn as_unicode_string(&self) -> UNICODE_STRING {

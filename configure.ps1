@@ -1,3 +1,6 @@
+# uefi.allowAuthBypass = "TRUE"
+# uefi.secureBoot.PKDefault.file0 = "/vmfs/volumes/6a995eb9-ed8685c8-9ceb-9418820b3288/test/localhost-pk.der"
+
 # [System.IO.File]::WriteAllBytes("C:\Users\alex\Desktop\PK.bin", (Get-SecureBootUEFI -Name PK).Bytes)
 # (Get-FileHash -InputStream ([System.IO.MemoryStream]::new((Get-SecureBootUEFI -Name PK).Bytes)) -Algorithm SHA256).Hash = D0E3093FAE03F0FDC8927357254047224EDA90E855026CA0293F4065752A3EB7
 
@@ -75,6 +78,7 @@ $pass = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServi
 #signtool sign /f "localhost-km.pfx" /p 1234 /fd sha256 /tr http://timestamp.digicert.com /td sha256 "C:\Windows\System32\drivers\ckspdrv.sys"
 & $SignTool sign /f "localhost-km.pfx" /p $pass /fd sha256 /tr http://timestamp.digicert.com /td sha256 "C:\Windows\System32\drivers\ckspdrv.sys"
 #signtool sign /f "localhost-km.pfx" /p 1234 /fd sha256 /td sha256 "C:\Windows\System32\drivers\ckspdrv.sys"
+#.\signtool.exe sign /f "localhost-km.pfx" /p 1234 /fd sha256 /td sha256 "C:\Windows\System32\drivers\ckspdrv.sys"
 & $SignTool sign /f "localhost-km.pfx" /p $pass /fd sha256 /td sha256 "C:\Windows\System32\drivers\ckspdrv.sys"
 Remove-Variable pass
 
