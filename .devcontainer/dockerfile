@@ -1,0 +1,46 @@
+FROM mcr.microsoft.com/devcontainers/rust
+
+ARG repository
+
+COPY ./local.crt /usr/local/share/ca-certificates/
+
+RUN [ -n "$repository" ] && { \
+        update-ca-certificates && \
+        sed -i "s%http://deb.debian.org/%$repository/%g" /etc/apt/sources.list.d/debian.sources && \
+        echo "$repository" | sed 's%\(https\?\)://\([^/]\+\)/.*%Acquire::\1::Proxy::\2 DIRECT;%g' >> /etc/apt/apt.conf.d/01proxy; \
+    }; \
+    [ -n "$http_proxy" ] && { echo "Acquire::http::Proxy \"$http_proxy\";" >> /etc/apt/apt.conf.d/01proxy; echo "export http_proxy=\"$http_proxy\";">>/etc/environment; }; \
+    [ -n "$https_proxy" ] && { echo "Acquire::https::Proxy \"$https_proxy\";" >> /etc/apt/apt.conf.d/01proxy; echo "export https_proxy=\"$https_proxy\";">>/etc/environment; }; \
+    [ -n "$no_proxy" ] && { echo "export no_proxy=\"$no_proxy\";">>/etc/environment; };
+
+RUN apt update && apt install -y --no-install-recommends \
+    curl \
+    unzip \
+    clang \
+    libclang-dev \
+    osslsigncode \
+    openssl \
+    && apt autoclean && rm -rf /var/apt/cache/
+
+RUN curl --proxy-ntlm -L https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.28000.3231 -o microsoft.windows.wdk.nupkg && \
+    unzip -qL microsoft.windows.wdk.nupkg 'c/lib/*' 'c/include/*' 'c/bin/*/x86/*' -d wdk-nupkg && \
+    mv wdk-nupkg/c/ /opt/wdk && \
+    rm -rf microsoft.windows.wdk.nupkg wdk-nupkg
+
+ENV WDK_INC_DIR=/opt/wdk/include/10.0.28000.0
+ENV WDK_LIB_DIR=/opt/wdk/lib/10.0.28000.0/km/x64
+
+#RUN rustup toolchain install nightly && \
+#    rustup target add x86_64-pc-windows-msvc --toolchain nightly && \
+#    rustup component add rust-src --toolchain nightly && \
+#    cargo install cargo-xwin && \
+#    chmod -R g+w $CARGO_HOME
+
+RUN rustup target add x86_64-pc-windows-msvc && \
+    rustup component add rust-src && \
+    cargo install cargo-xwin && \
+    chmod -R g+w $CARGO_HOME
+
+#RUN [ -n "$http_proxy" ] && { echo "export http_proxy=\"$http_proxy\";">>/etc/environment; }; \
+#    [ -n "$https_proxy" ] && { echo "export https_proxy=\"$https_proxy\";">>/etc/environment; }; \
+#    [ -n "$no_proxy" ] && { echo "export no_proxy=\"$no_proxy\";">>/etc/environment; };

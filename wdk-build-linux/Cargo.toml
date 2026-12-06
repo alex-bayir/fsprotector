@@ -1,0 +1,14 @@
+[package]
+name = "wdk-build"
+version = "0.6.0"
+edition = "2021"
+
+[dependencies]
+bindgen = "0.73"
+
+#[package.metadata.patch.bindgen]
+#version = "0.73.2"
+#patches = ["patches/bindgen.patch"]
+
+#[build-dependencies]
+#syn = ">=3.0, <4.0"

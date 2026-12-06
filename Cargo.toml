@@ -1,0 +1,29 @@
+[package]
+name = "fsprotector"
+version = "0.1.0"
+edition = "2021"
+
+[package.metadata.wdk.driver-model]
+driver-type = "WDM"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wdk-sys = "0.5"
+
+#[build-dependencies]
+#wdk-build = "0.6"
+
+[patch.crates-io]
+wdk-build = { path = "./wdk-build-linux" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "z"          # speed optimization: 0 1 2 3 "s" size optimization: "s" "z"
+lto = true               # Link-Time Optimization: вырезает мертвый код между всеми крейтами
+codegen-units = 1        # Единый блок кодогенерации для лучшей оптимизации и меньшего бинарника
+strip = "symbols"        # Удаляет таблицу символов и отладочную информацию из итогового файла
+panic = "abort"          # Убирает код раскрутки стека (unwinding), заметно уменьшая размер

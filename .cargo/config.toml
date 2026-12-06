@@ -1,0 +1,12 @@
+[unstable]
+build-std = ["core", "alloc"]
+build-std-features = ["compiler-builtins-mem", "panic_immediate_abort"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "--cfg", "driver_model__driver_type=\"WDM\""  
+]
+
+#"-C", "llvm-args=-enable-machine-outliner", # Выносит повторяющиеся куски ассемблера в общие функции
+#"-Z", "fmt-debug=none",            # Вырезает генерацию #[derive(Debug)] в зависимостях (для nightly)
+#"-Z", "location-detail=none",      # Убирает пути к файлам и номера строк из бинарника (для nightly)

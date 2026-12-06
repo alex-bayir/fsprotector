@@ -1,0 +1,13 @@
+diff --git a/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bindgen-0.73.2/Cargo.toml b/./bindgen-0.73.2/Cargo.toml
+index b2eaab7..6474eee 100644
+--- a/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bindgen-0.73.2/Cargo.toml
++++ b/./bindgen-0.73.2/Cargo.toml
+@@ -137,7 +137,7 @@ version = "2.1.0"
+ version = "2"
+ 
+ [dependencies.syn]
+-version = ">=2, <4"
++version = ">=3, <4"
+ features = [
+     "full",
+     "extra-traits",

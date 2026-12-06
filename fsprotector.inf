@@ -1,0 +1,77 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = "ActivityMonitor"
+ClassGuid   = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}
+Provider    = %ManufacturerName%
+DriverVer   = 12/01/2026,1.0.0.0
+#CatalogFile = fsprotector.cat
+
+[DestinationDirs]
+DefaultDestDir          = 12
+MiniFilter.DriverFiles  = 12
+
+[DefaultInstall]
+OptionDesc          = %ServiceDescription%
+CopyFiles           = MiniFilter.DriverFiles
+
+[DefaultInstall.Services]
+AddService          = %ServiceName%,,MiniFilter.Service
+
+[DefaultInstall.NTamd64]
+OptionDesc          = %ServiceDescription%
+CopyFiles           = MiniFilter.DriverFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService          = %ServiceName%,,MiniFilter.Service
+
+[DefaultUninstall]
+LegacyUninstall     = 1
+DelFiles            = MiniFilter.DriverFiles
+
+[DefaultUninstall.Services]
+DelService          = %ServiceName%,0x200
+
+[DefaultUninstall.NTamd64]
+LegacyUninstall     = 1
+DelFiles            = MiniFilter.DriverFiles
+
+[DefaultUninstall.NTamd64.Services]
+DelService          = %ServiceName%,0x200
+
+[MiniFilter.Service]
+DisplayName      = %ServiceName%
+Description      = %ServiceDescription%
+ServiceBinary    = %12%\fsprotector.sys
+Dependencies     = "FltMgr"
+ServiceType      = 2
+StartType        = 1
+ErrorControl     = 1
+LoadOrderGroup   = "FSFilter Activity Monitor"
+AddReg           = MiniFilter.AddRegistry
+
+[MiniFilter.AddRegistry]
+HKR,,"DebugFlags",0x00010001,0x0
+HKR,,"SupportedFeatures",0x00010001,0x3
+HKR,"Instances","DefaultInstance",0x00000000,%DefaultInstance%
+HKR,"Instances\"%Instance1.Name%,"Altitude",0x00000000,%Instance1.Altitude%
+HKR,"Instances\"%Instance1.Name%,"Flags",0x00010001,%Instance1.Flags%
+
+[MiniFilter.DriverFiles]
+fsprotector.sys
+
+[SourceDisksFiles]
+fsprotector.sys = 1,,
+
+[SourceDisksNames]
+1 = %DiskId1%,,,
+
+[Strings]
+ManufacturerName        = "SecurityDriver"
+ServiceDescription      = "Rust File System Directory Protector Minifilter"
+ServiceName             = "fsprotector"
+DriverName              = "fsprotector"
+DiskId1                 = "fsprotector Device Installation Disk"
+DefaultInstance         = "fsprotector Instance"
+Instance1.Name          = "fsprotector Instance"
+Instance1.Altitude      = "370030"
+Instance1.Flags         = 0x0
