@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wdk-sys = "0.5"
+picojson = "0.3"
 
 #[build-dependencies]
 #wdk-build = "0.6"

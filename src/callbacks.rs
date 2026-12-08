@@ -1,10 +1,8 @@
-use crate::path_utils::is_path_protected;
-use crate::security::is_requestor_local_admin;
+use crate::path_utils::{evaluate_access, should_hide_path, AccessDecision};
 use core::ptr::null_mut;
 use wdk_sys::ntddk::*;
 use wdk_sys::*;
 
-// Стандартные константы WDK (fltKernel.h / wdm.h), которые bindgen генерирует как non-rustified enum
 const KERNEL_MODE: i8 = 0;
 const IRP_MN_QUERY_DIRECTORY: u8 = 0x01;
 const FLT_PREOP_SUCCESS_WITH_CALLBACK_VAL: FLT_PREOP_CALLBACK_STATUS = 0;
@@ -13,7 +11,6 @@ const FLT_PREOP_SUCCESS_NO_CALLBACK_VAL: FLT_PREOP_CALLBACK_STATUS = 1;
 const FLT_PREOP_COMPLETE_VAL: FLT_PREOP_CALLBACK_STATUS = 4;
 const FLT_PREOP_DISALLOW_FASTIO_VAL: FLT_PREOP_CALLBACK_STATUS = 5;
 
-// Значения FILE_INFORMATION_CLASS из wdm.h
 const FILE_RENAME_INFORMATION: i32 = 10;
 const FILE_LINK_INFORMATION: i32 = 11;
 const FILE_DISPOSITION_INFORMATION: i32 = 13;
@@ -28,6 +25,7 @@ const FILE_ID_BOTH_DIR_INFORMATION_CLASS: i32 = 37;
 const FILE_ID_FULL_DIR_INFORMATION_CLASS: i32 = 38;
 
 const STATUS_OBJECT_NAME_NOT_FOUND: NTSTATUS = 0xC0000034_u32 as i32;
+const STATUS_OBJECT_PATH_NOT_FOUND: NTSTATUS = 0xC000003A_u32 as i32;
 
 pub unsafe extern "C" fn pre_create_callback(
     data: PFLT_CALLBACK_DATA,
@@ -38,17 +36,24 @@ pub unsafe extern "C" fn pre_create_callback(
         return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
     }
 
-    if !(check_data_path(data, FLT_FILE_NAME_NORMALIZED) || check_data_path(data, FLT_FILE_NAME_OPENED)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
+    let mut decision = check_data_access(data, FLT_FILE_NAME_NORMALIZED);
+    if decision == AccessDecision::Allow {
+        decision = check_data_access(data, FLT_FILE_NAME_OPENED);
     }
 
-    if is_requestor_local_admin(data) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
+    match decision {
+        AccessDecision::Allow => FLT_PREOP_SUCCESS_NO_CALLBACK_VAL,
+        AccessDecision::DenyExact => {
+            (*data).IoStatus.__bindgen_anon_1.Status = STATUS_OBJECT_NAME_NOT_FOUND;
+            (*data).IoStatus.Information = 0;
+            FLT_PREOP_COMPLETE_VAL
+        }
+        AccessDecision::DenyChild => {
+            (*data).IoStatus.__bindgen_anon_1.Status = STATUS_OBJECT_PATH_NOT_FOUND;
+            (*data).IoStatus.Information = 0;
+            FLT_PREOP_COMPLETE_VAL
+        }
     }
-
-    (*data).IoStatus.__bindgen_anon_1.Status = STATUS_OBJECT_NAME_NOT_FOUND; //STATUS_ACCESS_DENIED;
-    (*data).IoStatus.Information = 0;
-    FLT_PREOP_COMPLETE_VAL
 }
 
 pub unsafe extern "C" fn pre_set_info_callback(
@@ -77,9 +82,9 @@ pub unsafe extern "C" fn pre_set_info_callback(
         return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
     }
 
-    let mut blocked = check_data_path(data, FLT_FILE_NAME_NORMALIZED);
+    let mut decision = check_data_access(data, FLT_FILE_NAME_NORMALIZED);
 
-    if !blocked
+    if decision == AccessDecision::Allow
         && matches!(
             file_info_class,
             FILE_RENAME_INFORMATION
@@ -104,26 +109,28 @@ pub unsafe extern "C" fn pre_set_info_callback(
             );
 
             if NT_SUCCESS(status) && !dest_name_info.is_null() {
-                blocked = is_path_protected(&(*dest_name_info).Name);
+                decision = evaluate_access(data, &(*dest_name_info).Name);
                 FltReleaseFileNameInformation(dest_name_info);
             }
         }
     }
 
-    if !blocked {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
+    match decision {
+        AccessDecision::Allow => FLT_PREOP_SUCCESS_NO_CALLBACK_VAL,
+        AccessDecision::DenyExact => {
+            (*data).IoStatus.__bindgen_anon_1.Status = STATUS_OBJECT_NAME_NOT_FOUND;
+            (*data).IoStatus.Information = 0;
+            FLT_PREOP_COMPLETE_VAL
+        }
+        AccessDecision::DenyChild => {
+            (*data).IoStatus.__bindgen_anon_1.Status = STATUS_OBJECT_PATH_NOT_FOUND;
+            (*data).IoStatus.Information = 0;
+            FLT_PREOP_COMPLETE_VAL
+        }
     }
-
-    if is_requestor_local_admin(data) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
-    }
-
-    (*data).IoStatus.__bindgen_anon_1.Status = STATUS_OBJECT_NAME_NOT_FOUND; //STATUS_ACCESS_DENIED;
-    (*data).IoStatus.Information = 0;
-    FLT_PREOP_COMPLETE_VAL
 }
 
-unsafe fn check_data_path(data: PFLT_CALLBACK_DATA, name_options: u32) -> bool {
+unsafe fn check_data_access(data: PFLT_CALLBACK_DATA, name_options: u32) -> AccessDecision {
     let mut name_info: PFLT_FILE_NAME_INFORMATION = null_mut();
     let status = FltGetFileNameInformation(
         data,
@@ -132,13 +139,13 @@ unsafe fn check_data_path(data: PFLT_CALLBACK_DATA, name_options: u32) -> bool {
     );
 
     if !NT_SUCCESS(status) || name_info.is_null() {
-        return false;
+        return AccessDecision::Allow;
     }
 
     FltParseFileNameInformation(name_info);
-    let result = is_path_protected(&(*name_info).Name);
+    let decision = evaluate_access(data, &(*name_info).Name);
     FltReleaseFileNameInformation(name_info);
-    result
+    decision
 }
 
 pub unsafe extern "C" fn pre_dir_control_callback(
@@ -155,16 +162,14 @@ pub unsafe extern "C" fn pre_dir_control_callback(
         return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
     }
 
-    // Запрещаем FastIO, чтобы запрос всегда шел через IRP и попадал в PostOperation
     if ((*data).Flags & FLTFL_CALLBACK_DATA_FAST_IO_OPERATION) != 0 {
         return FLT_PREOP_DISALLOW_FASTIO_VAL;
     }
 
-    if is_requestor_local_admin(data) {
+    if !NT_SUCCESS(FltLockUserBuffer(data)) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK_VAL;
     }
 
-    // Получаем имя директории на PASSIVE_LEVEL в PreOperation!
     let mut dir_name_info: PFLT_FILE_NAME_INFORMATION = null_mut();
     let status = FltGetFileNameInformation(
         data,
@@ -193,8 +198,10 @@ pub unsafe extern "C" fn post_dir_control_callback(
         return FLT_POSTOP_FINISHED_PROCESSING_VAL;
     }
 
+    let mut actual_bytes = (*data).IoStatus.Information as usize;
     if (flags & FLTFL_POST_OPERATION_DRAINING) != 0
         || !NT_SUCCESS((*data).IoStatus.__bindgen_anon_1.Status)
+        || actual_bytes == 0
     {
         FltReleaseFileNameInformation(dir_name_info);
         return FLT_POSTOP_FINISHED_PROCESSING_VAL;
@@ -236,6 +243,11 @@ pub unsafe extern "C" fn post_dir_control_callback(
     }
 
     let parent_name = &(*dir_name_info).Name;
+    if parent_name.Buffer.is_null() || parent_name.Length == 0 {
+        FltReleaseFileNameInformation(dir_name_info);
+        return FLT_POSTOP_FINISHED_PROCESSING_VAL;
+    }
+
     let parent_chars = (parent_name.Length / 2) as usize;
     let parent_slice = core::slice::from_raw_parts(parent_name.Buffer, parent_chars);
     let has_trailing_slash = parent_slice.last() == Some(&(b'\\' as u16));
@@ -243,20 +255,28 @@ pub unsafe extern "C" fn post_dir_control_callback(
     let mut current_offset = 0usize;
     let mut prev_entry: *mut u8 = null_mut();
     let mut full_path_buf: alloc::vec::Vec<u16> = alloc::vec::Vec::with_capacity(512);
+    let mut modified = false;
 
     loop {
+        if current_offset + name_offset > actual_bytes {
+            break;
+        }
+
         let entry = buf_ptr.add(current_offset);
         let next_offset = *(entry as *const u32) as usize;
         let file_name_len = *(entry.add(name_len_offset) as *const u32) as usize;
+
+        if current_offset + name_offset + file_name_len > actual_bytes {
+            break;
+        }
+
         let file_name_ptr = entry.add(name_offset) as *const u16;
         let file_name_chars = file_name_len / 2;
         let file_name_slice = core::slice::from_raw_parts(file_name_ptr, file_name_chars);
-
         let is_dot = (file_name_chars == 1 && file_name_slice[0] == b'.' as u16)
             || (file_name_chars == 2
                 && file_name_slice[0] == b'.' as u16
                 && file_name_slice[1] == b'.' as u16);
-
         let mut should_hide = false;
         if !is_dot && file_name_chars > 0 {
             full_path_buf.clear();
@@ -265,17 +285,15 @@ pub unsafe extern "C" fn post_dir_control_callback(
                 full_path_buf.push(b'\\' as u16);
             }
             full_path_buf.extend_from_slice(file_name_slice);
-
             let full_uni = UNICODE_STRING {
                 Length: (full_path_buf.len() * 2) as u16,
                 MaximumLength: (full_path_buf.len() * 2) as u16,
                 Buffer: full_path_buf.as_ptr() as *mut u16,
             };
-
-            should_hide = is_path_protected(&full_uni);
+            should_hide = should_hide_path(data, &full_uni);
         }
-
         if should_hide {
+            modified = true;
             if !prev_entry.is_null() {
                 if next_offset == 0 {
                     *(prev_entry as *mut u32) = 0;
@@ -289,24 +307,26 @@ pub unsafe extern "C" fn post_dir_control_callback(
             } else {
                 let next_entry = entry.add(next_offset);
                 let next_next_offset = *(next_entry as *const u32) as usize;
-                let remaining_bytes = dir_params.Length as usize - (current_offset + next_offset);
-                core::ptr::copy(next_entry, entry, remaining_bytes);
+                let bytes_to_move = actual_bytes - (current_offset + next_offset);
+                core::ptr::copy(next_entry, entry, bytes_to_move);
                 if next_next_offset != 0 {
                     *(entry as *mut u32) = (next_next_offset + next_offset) as u32;
                 }
+                actual_bytes -= next_offset;
+                (*data).IoStatus.Information = actual_bytes as u64;
                 continue;
             }
         } else {
             prev_entry = entry;
         }
-
         if next_offset == 0 {
             break;
         }
         current_offset += next_offset;
     }
-
     FltReleaseFileNameInformation(dir_name_info);
-    FltSetCallbackDataDirty(data);
+    if modified {
+        FltSetCallbackDataDirty(data);
+    }
     FLT_POSTOP_FINISHED_PROCESSING_VAL
 }

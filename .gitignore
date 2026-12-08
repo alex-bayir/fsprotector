@@ -1,3 +1,8 @@
 target/
-certs/
+certs/*.key
+certs/*.crt
+certs/*.der
+certs/*.pfx
+certs/*.csr
+certs/*.srl
 .devcontainer/*.crt

@@ -6,19 +6,17 @@ mod callbacks;
 mod path_utils;
 mod security;
 mod state;
+mod parser;
 
 use alloc::vec::Vec;
 use callbacks::{post_dir_control_callback, pre_create_callback, pre_dir_control_callback, pre_set_info_callback};
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::zeroed;
 use core::ptr::{addr_of_mut, null_mut};
-use state::{
-    cleanup_global_state, init_global_state, update_protected_paths, ProtectedPath, GLOBAL_STATE,
-};
+use state::{cleanup_global_state, init_global_state, update_config, GLOBAL_STATE};
 use wdk_sys::ntddk::*;
 use wdk_sys::*;
 
-// NonPagedPoolNx = 512 (из wdm.h)
 const NON_PAGED_POOL_NX: POOL_TYPE = 512;
 const IRP_MJ_OPERATION_END_VAL: u8 = 0x80;
 
@@ -174,7 +172,7 @@ unsafe extern "C" fn filter_unload(_flags: FLT_FILTER_UNLOAD_FLAGS) -> NTSTATUS 
 }
 
 unsafe fn load_config_from_file() {
-    let path_utf16: Vec<u16> = r"\SystemRoot\System32\drivers\fsprotector.cfg".encode_utf16().collect();
+    let path_utf16: Vec<u16> = r"\SystemRoot\System32\drivers\fsprotector.json".encode_utf16().collect();
 
     let mut uni_path = UNICODE_STRING {
         Length: (path_utf16.len() * 2) as u16,
@@ -209,7 +207,6 @@ unsafe fn load_config_from_file() {
     );
 
     if !NT_SUCCESS(status) {
-        update_protected_paths(Vec::new());
         return;
     }
 
@@ -230,84 +227,16 @@ unsafe fn load_config_from_file() {
 
     ZwClose(file_handle);
 
-    if NT_SUCCESS(read_status) && io_status.Information >= 2 {
+    if NT_SUCCESS(read_status) && io_status.Information > 0 {
         let byte_len = io_status.Information as usize;
-        parse_and_apply_config(&raw_buf[..byte_len]);
-    } else {
-        update_protected_paths(Vec::new());
+        parse_and_apply_json_config(&raw_buf[..byte_len]);
     }
 }
 
-unsafe fn parse_and_apply_config(bytes: &[u8]) {
-    let mut u16_words: Vec<u16> = Vec::new();
-
-    // Определяем кодировку: если начинается с BOM 0xFF 0xFE или второй байт равен 0 (ASCII в UTF-16LE)
-    let is_utf16le = (bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-        || (bytes.len() >= 4 && bytes[1] == 0x00 && bytes[3] == 0x00);
-
-    if is_utf16le {
-        let mut chunks = bytes.chunks_exact(2);
-        if let Some(first) = chunks.next() {
-            let val = u16::from_le_bytes([first[0], first[1]]);
-            if val != 0xFEFF {
-                u16_words.push(val);
-            }
-        }
-        for chunk in chunks {
-            u16_words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-        }
-    } else {
-        // Считаем, что файл в UTF-8 (с опциональным BOM EF BB BF)
-        let utf8_bytes = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            &bytes[3..]
-        } else {
-            bytes
-        };
-        if let Ok(text) = core::str::from_utf8(utf8_bytes) {
-            u16_words.extend(text.encode_utf16());
-        }
+unsafe fn parse_and_apply_json_config(bytes: &[u8]) {
+    if let Some(parsed_cfg) = parser::parse_json_config(bytes) {
+        update_config(parsed_cfg);
     }
-
-    let mut paths = Vec::new();
-    for line in u16_words.split(|&c| c == 0x000A || c == 0x000D) {
-        // Убираем пробелы и табуляции в начале и конце строки
-        let start = line.iter().position(|&c| c != b' ' as u16 && c != b'\t' as u16);
-        let end = line.iter().rposition(|&c| c != b' ' as u16 && c != b'\t' as u16);
-
-        if let (Some(s), Some(e)) = (start, end) {
-            let trimmed = &line[s..=e];
-            if !trimmed.is_empty() && trimmed[0] == b'\\' as u16 {
-                paths.push(ProtectedPath::from_utf16_slice(trimmed));
-            }
-        }
-    }
-
-    update_protected_paths(paths);
-}
-
-unsafe fn parse_and_apply_utf16_config(bytes: &[u8]) {
-    let mut u16_words: Vec<u16> = Vec::with_capacity(bytes.len() / 2);
-    let mut chunks = bytes.chunks_exact(2);
-
-    if let Some(first) = chunks.next() {
-        let val = u16::from_le_bytes([first[0], first[1]]);
-        if val != 0xFEFF {
-            u16_words.push(val);
-        }
-    }
-
-    for chunk in chunks {
-        u16_words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-    }
-
-    let mut paths = Vec::new();
-    for line in u16_words.split(|&c| c == 0x000A || c == 0x000D) {
-        if !line.is_empty() && line[0] == b'\\' as u16 {
-            paths.push(ProtectedPath::from_utf16_slice(line));
-        }
-    }
-
-    update_protected_paths(paths);
 }
 
 unsafe fn setup_communication_port() -> NTSTATUS {
@@ -379,17 +308,13 @@ unsafe extern "C" fn port_message_notify(
     if !return_output_buffer_length.is_null() {
         *return_output_buffer_length = 0;
     }
-
     if input_buffer.is_null() || input_buffer_length < 2 || input_buffer_length > 65536 {
         return STATUS_INVALID_PARAMETER;
     }
-
     let len = input_buffer_length as usize;
     let mut kernel_copy: Vec<u8> = Vec::with_capacity(len);
     kernel_copy.set_len(len);
-
     core::ptr::copy_nonoverlapping(input_buffer as *const u8, kernel_copy.as_mut_ptr(), len);
-    parse_and_apply_utf16_config(&kernel_copy);
-
+    parse_and_apply_json_config(&kernel_copy);
     STATUS_SUCCESS
 }
