@@ -3,7 +3,7 @@
 extern crate alloc;
 
 mod callbacks;
-mod path_utils;
+mod utils;
 mod security;
 mod state;
 mod parser;

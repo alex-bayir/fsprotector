@@ -1,4 +1,4 @@
-use crate::path_utils::{evaluate_access, should_hide_path, AccessDecision};
+use crate::utils::{evaluate_access, should_hide_path, AccessDecision};
 use core::ptr::null_mut;
 use wdk_sys::ntddk::*;
 use wdk_sys::*;
