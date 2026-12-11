@@ -2,7 +2,7 @@
 
 [Оригинал](https://github.com/HyperSine/Windows10-CustomKernelSigners)
 
-## 1. What is Custom Kernel Signers?
+## 1. Что такое Custom Kernel Signers?
 
 Мы знаем, что в Windows10 есть строгие требования к драйверу режима ядра. Одним из требований является то, что драйверы должны быть подписаны EV сертификатом, которому доверяет Microsoft. Более того, начиная с выпуска 1607, новые драйверы надо загружать на Windows Hardware Portal для получения подписи от Microsoft. Даже если драйвер использует самоподписанный сертификат, без включения режима TestSigning, Windows10 все равно отказывается его загружать, даже если сертификат был установлен в Windows Certificate Store (`certlm.msc` or `certmgr.msc`). Это означает, что в Windows10 есть независимое хранилище сертификатов для драйвера режима ядра.
 
@@ -32,7 +32,7 @@ __Custom Kernel Signers(CKS)__ это политика, поддерживаем
 
 3. Вы можете устанавливать UEFI Platform Key.
 
-### 2.2 Создание сертификатов и установка Platform Key(PK)
+### 2.2 Создание сертификатов и установка Platform Key (PK)
 
 Для работы CKS необходимо три сертификата:
 1. **Root CA (`localhost-ca`)** — корневой удостоверяющий центр (устанавливается в доверенные корневые центры Windows).
@@ -101,14 +101,16 @@ localhost-pk.pfx
    Copy-Item "$env:SystemRoot\schemas\CodeIntegrity\ExamplePolicies\AllowMicrosoft.xml" $SiPolicyXml
    
    # Настройка правил: разрешаем неподписанные WHQL драйверы, отключаем блокировку User-Mode (UMCI)
-   Set-RuleOption -FilePath $SiPolicyXml -Option 0 -Delete   # Удалить Enabled:UMCI (не блокировать .exe и PowerShell)
+   Set-RuleOption -FilePath $SiPolicyXml -Option 0 -Delete   # Удалить Enabled:UMCI  (не блокировать .exe и PowerShell)
    Set-RuleOption -FilePath $SiPolicyXml -Option 2 -Delete   # Удалить Required:WHQL (разрешить корпоративный УЦ)
-   #Set-RuleOption -FilePath $SiPolicyXml -Option 3          # Включить Audit Mode (для безопасного старта; после проверки можно удалить)
-   Set-RuleOption -FilePath $SiPolicyXml -Option 6           # Включить Unsigned System Integrity Policy
+   Set-RuleOption -FilePath $SiPolicyXml -Option 3 -Delete   # Выключить Audit Mode  (для проверки стоит включить для безопасного старта; после проверки можно выключить)
+   Set-RuleOption -FilePath $SiPolicyXml -Option 6           # Включить Enables:USIP (Unsigned System Integrity Policy)
    ```
-   *(Отлючение таких опций как Enabled:UMCI и Required:WHQL и включение Enabled:Unsigned System Integrity Policy - это обязательные требование для запуска подписанной политики и драйвера, которые уже определены аналогичными настройками в сгенерированной и шаблонной политике и преведены здесь для справки, если захотите это поменять)
+   *(Отлючение таких опций как Enabled:UMCI и Required:WHQL и включение Enabled:USIP - это обязательные требование для запуска подписанной политики и драйвера, которые уже определены аналогичными настройками в сгенерированной и шаблонной политике и преведены здесь для справки, если захотите это поменять)*
+
    *(Сканирование C:\windows\System32\ займёт какое-то время, если не хотите ждать, можно воспользоваться стандартной C:\Windows\schemas\CodeIntegrity\ExamplePolicies\AllowMicrosoft.xml)*
 
+   *(Дополнитьельно про Rule Option можно почитать [здесь](https://learn.microsoft.com/ru-ru/windows/security/application-security/application-control/app-control-for-business/design/select-types-of-rules-to-create))*
 
 3. Выполните `Add-SignerRule` для добавления нашего сертификата подписи кода уровня ядра в `SiPolicy.xml`.
 
@@ -116,20 +118,26 @@ localhost-pk.pfx
    Add-SignerRule -FilePath .\SiPolicy.xml -CertificatePath .\localhost-km.der -Kernel
    ```
 
-4. Выполните `ConvertFrom-CIPolicy` для сериализации `SiPolicy.xml` и получения бинарного файла `SiPolicy.bin`
+4. Выполните `Add-SignerRule` для добавления нашего сертификата подписи политик в `SiPolicy.xml` (для обновления политики - необязательно с `USIP`).
+
+   ```powershell
+   Add-SignerRule -FilePath .\SiPolicy.xml -CertificatePath .\localhost-pk.der -Update
+   ```
+
+5. Выполните `ConvertFrom-CIPolicy` для сериализации `SiPolicy.xml` и получения бинарного файла `SiPolicy.bin`
 
    ```powershell
    ConvertFrom-CIPolicy -XmlFilePath .\SiPolicy.xml -BinaryFilePath .\SiPolicy.bin
    ```
    *(На данном этапе, наши правила созданы. Сгенерированный файл можно использовать в любых версиях Windows 10, как только он будет подписан PK сертификатом. С этого момента, нам больше не требуется Windows 10 версии Enterprise/Education.)*
 
-5. Подпишите сертификатом Platform Key (`localhost-pk.pfx`):
+6. Подпишите сертификатом Platform Key (`localhost-pk.pfx`):
    ```powershell
-   .\signtool.exe sign /fd SHA256 /p7co 1.3.6.1.4.1.311.79.1 /p7 ".\" /f ".\localhost-pk.pfx" /p "<пароль>" ".\SiPolicy.bin"
+   .\signtool.exe sign /fd SHA256 /p7co 1.3.6.1.4.1.311.79.1 /p7 ".\" /f ".\localhost-pk.pfx" /p "<pass of pfx>" ".\SiPolicy.bin"
    ```
    *(После этого вы получите файл `SiPolicy.bin.p7` в текущей директории.)*
 
-5. Поместите подписанную политику на системный раздел EFI **(имя с расширение файла должно быть SIPolicy.p7b)**:
+7. Поместите подписанную политику на системный раздел EFI **(имя с расширение файла должно быть SIPolicy.p7b)**:
    ```powershell
    mountvol Z: /S
    Copy-Item ".\SiPolicy.bin.p7" "Z:\EFI\Microsoft\Boot\SIPolicy.p7b" -Force

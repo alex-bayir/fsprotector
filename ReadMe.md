@@ -67,6 +67,11 @@ C:\Windows\System32\drivers\fsprotector.json
 
 Выполните следующие шаги в консоли PowerShell от имени **Администратора** на целевой машине Windows (предполагается, что CKS и WDAC уже настроены согласно [docs/cks.md](docs/cks.md)):
 
+0. **Подпишите драйвер** (скопируйте/переименуйте `fsprotector.dll` в `fsprotector.sys` и подпишите с помощью `signtool`):
+   ```
+   signtool sign /fd SHA256 /ph /v /ac .\localhost-root-ca.der /f .\localhost-km.pfx /p <pass of pfx> .\fsprotector.sys
+   ```
+
 1. **Установите драйвер через INF-файл** (копирует `fsprotector.sys` в `System32\drivers\` и регистрирует службу в реестре с Altitude `370030`):
    ```powershell
    rundll32.exe setupapi.dll,InstallHinfSection DefaultInstall.NTamd64 132 ".\fsprotector.inf"
