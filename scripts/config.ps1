@@ -154,8 +154,6 @@ if($enablecks){
 
 if($enablecksservice){
 
-    Stop-Service -Name "ckspdrv"
-
     If(Test-Path $kmder){
         Write-Host "Existing: $kmder";
     }else{
@@ -195,7 +193,7 @@ if($sign){
     Copy-Item "$dll" "$driverpath" -Force
     
     if($timeurl){
-        & $signtool sign /fd SHA256 /ac "$cader" /ph /v /f "$kmpfx" /p $(Read-HostMasked "password $(Split-Path -Path $kmpfx -Leaf )") /tr http://timestamp.digicert.com /td SHA256 $driverpath
+        & $signtool sign /fd SHA256 /ac "$cader" /ph /v /f "$kmpfx" /p $(Read-HostMasked "password $(Split-Path -Path $kmpfx -Leaf )") /tr $timeurl /td SHA256 $driverpath
     }else{
         & $signtool sign /fd SHA256 /ac "$cader" /ph /v /f "$kmpfx" /p $(Read-HostMasked "password $(Split-Path -Path $kmpfx -Leaf )") $driverpath
     }
